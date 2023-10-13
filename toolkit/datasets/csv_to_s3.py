@@ -7,9 +7,8 @@ import pandas as pd
 from pathlib import Path
 from PIL import Image, ExifTags
 from tqdm import tqdm
-from tqdm.contrib.concurrent import thread_map
 from requests.adapters import HTTPAdapter
-from concurrent.futures import ThreadPoolExecutor
+from multiprocessing import Pool
 import requests
 import re
 import shutil
@@ -161,6 +160,11 @@ def parse_args():
         help="Connection timeout in seconds.",
     )
     parser.add_argument(
+        "--midjourney_data_checks",
+        action="store_true",
+        help="If set, only images with certain entries in the caption will be included. This is useful for midjourney data checks.",
+    )
+    parser.add_argument(
         "--read_timeout",
         type=int,
         default=30,
@@ -246,8 +250,28 @@ def parse_args():
     parser.add_argument(
         "--minimum_resolution",
         type=int,
-        default=768,
-        help="Minimum resolution for images.",
+        default=0,
+        help="Minimum resolution for images. Set to 0 to disable.",
+    )
+    parser.add_argument(
+        "--minimum_pixel_area",
+        type=int,
+        default=1,
+        help="Minimum pixel area for images, measured in megapixels. Set to 0 to disable.",
+    )
+    parser.add_argument(
+        "--width_field",
+        type=str,
+        default=None,
+        help=("Column name for image width. Auto-detected, if not supplied."),
+    )
+    parser.add_argument(
+        "--height_field",
+        type=str,
+        default=None,
+        help=(
+            "The column name in the dataset for the image height. Auto-detected, if not supplied."
+        ),
     )
     parser.add_argument(
         "--condition_image_size",
@@ -279,6 +303,18 @@ def get_uri_column(df):
     else:
         logger.error("No recognized URI column found in the dataset.")
         return None
+
+
+def get_width_field(df):
+    if "WIDTH" in df.columns:
+        return "WIDTH"
+    return "width"
+
+
+def get_height_field(df):
+    if "HEIGHT" in df.columns:
+        return "HEIGHT"
+    return "height"
 
 
 def get_caption_column(df):
@@ -464,9 +500,10 @@ def process_git_lfs_images(args, s3_client):
             upload_local_image_to_s3(image_path, args, s3_client)
 
 
-def fetch_and_upload_image(info, args, s3_client):
+def fetch_and_upload_image(info, args):
     """Fetch the image, process it, and upload it to S3."""
     try:
+        s3_client = initialize_s3_client(args)
         fetch_image(info, args)
     except Exception as e:
         if args.print_nonfatal_errors:
@@ -474,8 +511,9 @@ def fetch_and_upload_image(info, args, s3_client):
     upload_to_s3(info["filename"], args, s3_client)
 
 
-def fetch_data(s3_client, data, args, uri_column):
+def fetch_data(data, args, uri_column):
     """Function to fetch all images specified in data and upload them to S3."""
+    s3_client = initialize_s3_client(args)
     to_fetch = {}
     for row in data:
         new_filename = content_to_filename(row[args.caption_field], args)
@@ -483,10 +521,12 @@ def fetch_data(s3_client, data, args, uri_column):
             hasattr(args, "midjourney_data_checks")
             and args.midjourney_data_checks
             and (
-                "Variations" in row[args.caption_field]
-                or "Upscaled" not in row[args.caption_field]
+                "Image #" not in row[args.caption_field]
+                or "Upscaled" in row[args.caption_field]
+                or "(fast)" in row[args.caption_field]
             )
         ):
+            # Midjourney's upscaler sucks. We only want single images, non-tiled.
             continue
         if new_filename not in to_fetch:
             to_fetch[new_filename] = {
@@ -494,15 +534,14 @@ def fetch_data(s3_client, data, args, uri_column):
                 "filename": new_filename,
                 "args": args,
             }
+
     logging.info("Fetching {} images...".format(len(to_fetch)))
-    thread_map(
-        fetch_and_upload_image,
-        to_fetch.values(),
-        [args] * len(to_fetch),
-        [s3_client] * len(to_fetch),
-        desc="Fetching & Uploading Images",
-        max_workers=args.num_workers,
-    )
+
+    with Pool(processes=args.num_workers) as pool:
+        results = pool.starmap(
+            fetch_and_upload_image,
+            [(item, args) for item in to_fetch.values()],
+        )
 
 
 def main():
@@ -514,12 +553,13 @@ def main():
     # List existing files in the S3 bucket
     existing_files = list_all_s3_objects(s3_client, args.aws_bucket_name)
     logger.info(f"Found {len(existing_files)} existing files in the S3 bucket.")
-
     if args.git_lfs_repo:
         repo_path = os.path.join(args.temporary_folder, "git-lfs-repo")
         if not os.path.exists(repo_path):
-            logger.info(f"Cloning Git LFS repo to {repo_path}")
-            os.system(f"git lfs clone {args.git_lfs_repo} {repo_path}")
+            logger.info(f"Thin-cloning Git LFS repo to {repo_path}")
+            os.system(
+                f"env GIT_LFS_SKIP_SMUDGE=1 git clone {args.git_lfs_repo} {repo_path}"
+            )
         else:
             logger.info(
                 f"Git LFS repo already exists at {repo_path}. Using existing files."
@@ -562,8 +602,17 @@ def main():
         if content_to_filename(file.name, args) in existing_files:
             logger.info(f"Skipping already processed file: {file}")
             continue
-        logger.info(f"Loading file: {file}")
+        # If it's a parquet file from the Git LFS repo, pull it Just-in-Time
         if file.suffix == ".parquet":
+            if args.git_lfs_repo:
+                logger.info(f"Fetching {file} from Git LFS")
+                # chdir to repo_path
+                cwd = os.getcwd()
+                os.chdir(repo_path)
+                os.system(f"env GIT_LFS_SKIP_SMUDGE=0 git lfs pull -I {file.name}")
+                # return to prev dir
+                os.chdir(cwd)
+            logger.info(f"Loading file: {file}")
             df = pd.read_parquet(file)
         elif file.suffix == ".csv":
             df = pd.read_csv(file)
@@ -580,6 +629,14 @@ def main():
             logger.warning(f"Row has no uri_column: {uri_column}")
             continue
         logger.info(f"URI field: {uri_column}")
+        if args.height_field is None:
+            args.height_field = get_height_field(df)
+        if args.width_field is None:
+            args.width_field = get_width_field(df)
+        logger.info(
+            f"Resolution fields: '{args.width_field}' and '{args.height_field}'"
+        )
+
         logger.info(f"Before filtering, we have {len(df)} rows.")
         # Apply filters
         if "pwatermark" in df.columns:
@@ -594,17 +651,31 @@ def main():
             )
             df = df[df["aesthetic"] >= args.aesthetic_threshold]
             logger.info(f"Filtered to {len(df)} rows.")
-        if "WIDTH" in df.columns:
+        if args.width_field in df.columns and args.minimum_resolution > 0:
             logger.info(
                 f"Applying minimum resolution filter with threshold {args.minimum_resolution}"
             )
-            df = df[df["WIDTH"] >= args.minimum_resolution]
+            df = df[df[args.width_field] >= args.minimum_resolution]
             logger.info(f"Filtered to {len(df)} rows.")
-        if "HEIGHT" in df.columns:
+        if args.height_field in df.columns and args.minimum_resolution > 0:
             logger.info(
                 f"Applying minimum resolution filter with threshold {args.minimum_resolution}"
             )
-            df = df[df["HEIGHT"] >= args.minimum_resolution]
+            df = df[df[args.height_field] >= args.minimum_resolution]
+            logger.info(f"Filtered to {len(df)} rows.")
+        if (
+            args.width_field in df.columns
+            and args.height_field in df.columns
+            and args.minimum_pixel_area > 0
+        ):
+            # megapixel to pixel:
+            minimum_pixel_area = args.minimum_pixel_area * 1000000
+            logger.info(
+                f"Applying minimum pixel area filter with threshold {minimum_pixel_area}"
+            )
+            df = df[
+                df[args.width_field] * df[args.height_field] >= minimum_pixel_area
+            ]
             logger.info(f"Filtered to {len(df)} rows.")
         if "similarity" in df.columns:
             logger.info(
@@ -630,7 +701,7 @@ def main():
         # Fetch and process images
         to_fetch = df.to_dict(orient="records")
         logger.info(f"Fetching {len(to_fetch)} images...")
-        fetch_data(s3_client, to_fetch, args, uri_column)
+        fetch_data(to_fetch, args, uri_column)
 
         # Remove source file if argument is provided
         if args.delete_after_processing:
