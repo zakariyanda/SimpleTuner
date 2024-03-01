@@ -10,6 +10,8 @@ from tqdm import tqdm
 from multiprocessing import Process, Queue
 import numpy as np
 from math import floor
+from io import BytesIO
+from helpers.image_manipulation.brightness import calculate_luminance
 
 logger = logging.getLogger("JsonMetadataBackend")
 target_level = os.environ.get("SIMPLETUNER_LOG_LEVEL", "WARNING")
@@ -97,7 +99,7 @@ class JsonMetadataBackend(MetadataBackend):
 
     def reload_cache(self):
         """
-        Load cache data from file.
+        Load cache data from a JSON file.
 
         Returns:
             dict: The cache data.
@@ -165,3 +167,73 @@ class JsonMetadataBackend(MetadataBackend):
     def save_image_metadata(self):
         """Save image metadata to a JSON file."""
         self.data_backend.write(self.metadata_file, json.dumps(self.image_metadata))
+
+    def _process_for_bucket(
+        self,
+        image_path_str,
+        aspect_ratio_bucket_indices,
+        aspect_ratio_rounding: int = 3,
+        metadata_updates=None,
+        delete_problematic_images: bool = False,
+        statistics: dict = {},
+    ):
+        try:
+            image_metadata = {}
+            image_data = self.data_backend.read(image_path_str)
+            if image_data is None:
+                logger.debug(
+                    f"Image {image_path_str} was not found on the backend. Skipping image."
+                )
+                statistics["skipped"]["not_found"] += 1
+                return aspect_ratio_bucket_indices
+            with Image.open(BytesIO(image_data)) as image:
+                # Apply EXIF transforms
+                if not self.meets_resolution_requirements(
+                    image=image,
+                ):
+                    logger.debug(
+                        f"Image {image_path_str} does not meet minimum image size requirements. Skipping image."
+                    )
+                    statistics["skipped"]["too_small"] += 1
+                    return aspect_ratio_bucket_indices
+                image_metadata["original_size"] = image.size
+                original_aspect_ratio = MultiaspectImage.calculate_image_aspect_ratio(
+                    image, aspect_ratio_rounding
+                )
+                image, crop_coordinates, new_aspect_ratio = (
+                    MultiaspectImage.prepare_image(
+                        image=image,
+                        resolution=self.resolution,
+                        resolution_type=self.resolution_type,
+                        id=self.data_backend.id,
+                    )
+                )
+                image_metadata["crop_coordinates"] = crop_coordinates
+                image_metadata["target_size"] = image.size
+                # Round to avoid excessive unique buckets
+                aspect_ratio = MultiaspectImage.calculate_image_aspect_ratio(
+                    image, aspect_ratio_rounding
+                )
+                image_metadata["aspect_ratio"] = aspect_ratio
+                image_metadata["luminance"] = calculate_luminance(image)
+                logger.debug(
+                    f"Image {image_path_str} has aspect ratio {aspect_ratio} and size {image.size}."
+                )
+
+            # Create a new bucket if it doesn't exist
+            if str(aspect_ratio) not in aspect_ratio_bucket_indices:
+                aspect_ratio_bucket_indices[str(aspect_ratio)] = []
+            aspect_ratio_bucket_indices[str(aspect_ratio)].append(image_path_str)
+            # Instead of directly updating, just fill the provided dictionary
+            if metadata_updates is not None:
+                metadata_updates[image_path_str] = image_metadata
+        except Exception as e:
+            import traceback
+
+            logger.error(f"Error processing image: {e}")
+            logger.error(f"Error traceback: {traceback.format_exc()}")
+            logger.error(e)
+            if delete_problematic_images:
+                logger.error(f"Deleting image.")
+                self.data_backend.delete(image_path_str)
+        return aspect_ratio_bucket_indices
