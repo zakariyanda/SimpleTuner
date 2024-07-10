@@ -45,10 +45,10 @@ To run SimpleTuner, you will need to set up a configuration file, the dataset an
 
 #### Configuration file
 
-Copy `sdxl-env.sh.example` to `sdxl-env.sh`:
+Copy `config/config.env.example` to `config/config.env`:
 
 ```bash
-cp sdxl-env.sh.example sdxl-env.sh
+cp config/config.env.example config/config.env
 ```
 
 There, you will need to modify the following variables:
@@ -58,6 +58,9 @@ There, you will need to modify the following variables:
 - `PIXART_SIGMA` - Set this to `true`.
 - `MODEL_NAME` - Set this to `PixArt-alpha/PixArt-Sigma-XL-2-1024-MS`.
 - `BASE_DIR` - Set this to the directory where you want to store your outputs and datasets. It's recommended to use a full path here.
+- `VALIDATION_RESOLUTION` - As PixArt Sigma comes in a 1024px or 2048xp model format, you should carefully set this to `1024x1024` for this example.
+  - Additionally, PixArt was fine-tuned on multi-aspect buckets, and other resolutions may be specified using commas to separate them: `1024x1024,1280x768`
+- `VALIDATION_GUIDANCE` - PixArt benefits from a very-low value. Set this between `3.6` to `4.4`.
 
 There are a few more if using a Mac M-series machine:
 
@@ -79,8 +82,8 @@ In your `BASE_DIR` directory, create a multidatabackend.json:
     "type": "local",
     "crop": true,
     "crop_aspect": "square",
-    "crop_style": "center",
-    "resolution": 0.5,
+    "crop_style": "random",
+    "resolution": 1.0,
     "minimum_image_size": 0.25,
     "maximum_image_size": 1.0,
     "target_downsample_size": 1.0,
@@ -141,7 +144,7 @@ Follow the instructions to log in to both services.
 From the SimpleTuner directory, one simply has to run:
 
 ```bash
-bash train_sdxl.sh
+bash train.sh
 ```
 
 This will begin the text embed and VAE output caching to disk.
