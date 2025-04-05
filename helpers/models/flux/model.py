@@ -254,12 +254,14 @@ class Flux(ImageModelFoundation):
 
         model_pred = self.get_trained_component()(**flux_transformer_kwargs)[0]
 
-        return {"model_prediction": unpack_latents(
-            model_pred,
-            height=prepared_batch["latents"].shape[2] * 8,
-            width=prepared_batch["latents"].shape[3] * 8,
-            vae_scale_factor=16,
-        )}
+        return {
+            "model_prediction": unpack_latents(
+                model_pred,
+                height=prepared_batch["latents"].shape[2] * 8,
+                width=prepared_batch["latents"].shape[3] * 8,
+                vae_scale_factor=16,
+            )
+        }
 
     def check_user_config(self):
         """
@@ -296,7 +298,10 @@ class Flux(ImageModelFoundation):
             )
         self.config.tokenizer_max_length = 512
         if self.config.model_flavour == "schnell":
-            if not self.config.flux_fast_schedule and not self.config.i_know_what_i_am_doing:
+            if (
+                not self.config.flux_fast_schedule
+                and not self.config.i_know_what_i_am_doing
+            ):
                 logger.error(
                     "Schnell requires --flux_fast_schedule (or --i_know_what_i_am_doing)."
                 )
@@ -314,11 +319,13 @@ class Flux(ImageModelFoundation):
                 logger.warning(
                     f"{self.NAME} {self.config.model_flavour} expects around 15 or more inference steps. Consider increasing --validation_num_inference_steps to 15."
                 )
-        if self.config.model_flavour == "schnell" and self.config.validation_num_inference_steps > 4:
+        if (
+            self.config.model_flavour == "schnell"
+            and self.config.validation_num_inference_steps > 4
+        ):
             logger.warning(
                 "Flux Schnell requires fewer inference steps. Consider reducing --validation_num_inference_steps to 4."
             )
-
 
     def custom_model_card_schedule_info(self):
         output_args = []
@@ -337,8 +344,12 @@ class Flux(ImageModelFoundation):
             output_args.append(f"flux_guidance_max={self.config.flux_guidance_max}")
             output_args.append(f"flux_guidance_min={self.config.flux_guidance_min}")
         if self.config.flow_use_beta_schedule:
-            output_args.append(f"flow_beta_schedule_alpha={self.config.flow_beta_schedule_alpha}")
-            output_args.append(f"flow_beta_schedule_beta={self.config.flow_beta_schedule_beta}")
+            output_args.append(
+                f"flow_beta_schedule_alpha={self.config.flow_beta_schedule_alpha}"
+            )
+            output_args.append(
+                f"flow_beta_schedule_beta={self.config.flow_beta_schedule_beta}"
+            )
         if self.config.flux_attention_masked_training:
             output_args.append("flux_attention_masked_training")
         if self.config.t5_padding != "unmodified":
