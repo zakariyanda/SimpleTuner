@@ -126,11 +126,9 @@ class Wan(VideoModelFoundation):
         Returns:
             Text encoder output (raw)
         """
-        prompt_embeds, masks = (
-            self.pipeline.encode_prompt(
-                prompt=prompts,
-                device=self.accelerator.device,
-            )
+        prompt_embeds, masks = self.pipeline.encode_prompt(
+            prompt=prompts,
+            device=self.accelerator.device,
         )
         if self.config.t5_padding == "zero":
             # we can zero the padding tokens if we're just going to mask them later anyway.
@@ -163,13 +161,11 @@ class Wan(VideoModelFoundation):
             raise ValueError(
                 f"{self.NAME} does not support fp8-quanto. Please use fp8-torchao or int8 precision level instead."
             )
-        # Disable Compel.
-        self.config.disable_compel = True
-        if self.config.aspect_bucket_alignment != 64:
+        if self.config.aspect_bucket_alignment != 32:
             logger.warning(
-                "{self.NAME} requires an alignment value of 64px. Overriding the value of --aspect_bucket_alignment."
+                "{self.NAME} requires an alignment value of 32px. Overriding the value of --aspect_bucket_alignment."
             )
-            self.config.aspect_bucket_alignment = 64
+            self.config.aspect_bucket_alignment = 32
 
         if self.config.prediction_type is not None:
             logger.warning(
