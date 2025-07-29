@@ -4,8 +4,6 @@
     "controlnet": false,
     "data_backend_config": "config/examples/multidatabackend-small-dreambooth-512px.json",
     "disable_bucket_pruning": true,
-    "eval_steps_interval": 5,
-    "evaluation_type": "clip",
     "flow_schedule_shift": 3,
     "fuse_qkv_projections": false,
     "grad_clip_method": "value",
@@ -43,6 +41,6 @@
     "validation_prompt_library": false,
     "validation_resolution": "1024x1024",
     "validation_seed": 42,
-    "validation_steps": 5,
+    "validation_steps": 50,
     "validation_torch_compile": false
 }
